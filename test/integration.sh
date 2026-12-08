@@ -40,6 +40,20 @@ $CRM next b@y.com "call back" --due bogus >/dev/null 2>&1
 ok "next refuses an unparseable --due" 80 "$?"
 ok "  ...and keeps the old due"   "$(jq -r .next_due <<<"$r")" "$($CRM show b@y.com | jq -r '.contact[0].next_due')"
 
+# --- move carries a contact + history into another workspace ---------------
+MH=$(mktemp -d)
+$CRM add Mo --email mo@m.com >/dev/null; $CRM log mo@m.com whatsapp "one" >/dev/null; $CRM log mo@m.com note "two" >/dev/null
+r=$(HOME=$MH $CRM move mo@m.com --to side)
+ok "move ok"                  true "$(jq -r .ok <<<"$r")"
+ok "move reports events"      2 "$(jq -r .events <<<"$r")"
+ok "move removes from source" 0 "$(q "SELECT COUNT(*) FROM contacts WHERE email='mo@m.com'")"
+ok "move source events gone"  0 "$(q "SELECT COUNT(*) FROM events WHERE contact_id='$(jq -r .contact <<<"$r")'")"
+ok "move target has contact"  mo@m.com "$(env -u CRM_DB HOME=$MH $CRM show mo@m.com --workspace side | jq -r '.contact[0].email')"
+ok "move target has timeline" 2 "$(env -u CRM_DB HOME=$MH $CRM show mo@m.com --workspace side | jq '.timeline|length')"
+HOME=$MH $CRM move nobody --to side >/dev/null 2>&1
+ok "move unknown -> 90"       90 "$?"
+rm -rf "$MH"
+
 # --- amend corrects a logged event ------------------------------------------
 E=$($CRM log b@y.com whatsapp "wrong text" | jq -r .event)
 r=$($CRM amend "$E" "right text")

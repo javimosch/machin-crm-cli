@@ -287,6 +287,42 @@ func is_int(s) (b) {
     }
 }
 
+// crm move <contact> --to <workspace>  -- carry a contact and its whole history (events,
+// outreach, inbound mail) into another workspace, then remove it here. Not undoable: move it back.
+func cmd_move(db, a) {
+    if len(a) < 3 { die(80, "usage: crm move <contact> --to <workspace> [--workspace <from>]") }
+    to := flagv(a, "--to", "")
+    if to == "" { die(80, "usage: crm move <contact> --to <workspace>  (crm workspace list)") }
+    cid := resolve(db, a[2])
+    if cid == "" { die(90, "no contact matching: " + a[2]) }
+    dst := workspace_path(to)
+    if dst == dbpath() { die(80, "contact is already in workspace: " + to) }
+    tdb := open_db_at(dst)            // creates the workspace + schema if it doesn't exist yet
+    hit := sqlite_query(tdb, "SELECT id FROM contacts WHERE id=?", []string{cid})
+    sqlite_close(tdb)
+    if len(parse(hit, []Idrow{})) > 0 { die(80, "workspace " + to + " already has contact " + cid) }
+    sqlite_exec(db, "ATTACH DATABASE ? AS dst", []string{dst})
+    sqlite_exec(db, "BEGIN", []string{})
+    sqlite_exec(db, "INSERT INTO dst.contacts(id,name,company,email,phone,source,stage,next_action,next_due,created,updated) SELECT id,name,company,email,phone,source,stage,next_action,next_due,created,updated FROM main.contacts WHERE id=?", []string{cid})
+    sqlite_exec(db, "INSERT OR IGNORE INTO dst.events(id,contact_id,channel,direction,summary,ref,ts) SELECT id,contact_id,channel,direction,summary,ref,ts FROM main.events WHERE contact_id=?", []string{cid})
+    sqlite_exec(db, "INSERT OR IGNORE INTO dst.outreach(id,contact_id,channel,subject,body,status,created,sent_at,error) SELECT id,contact_id,channel,subject,body,status,created,sent_at,error FROM main.outreach WHERE contact_id=?", []string{cid})
+    sqlite_exec(db, "INSERT OR IGNORE INTO dst.inbound_mail(id,contact_id,resend_id,from_addr,to_addr,subject,body,ts) SELECT id,contact_id,resend_id,from_addr,to_addr,subject,body,ts FROM main.inbound_mail WHERE contact_id=?", []string{cid})
+    cnt := sqlite_query(db, "SELECT CAST(COUNT(*) AS TEXT) AS d FROM dst.contacts WHERE id=?", []string{cid})
+    rs := parse(cnt, []Duerow{})
+    if len(rs) == 0 || rs[0].d != "1" {
+        sqlite_exec(db, "ROLLBACK", []string{})
+        die(1, "move failed: contact not written to " + to + " (nothing removed)")
+    }
+    ev := parse(sqlite_query(db, "SELECT CAST(COUNT(*) AS TEXT) AS d FROM main.events WHERE contact_id=?", []string{cid}), []Duerow{})
+    sqlite_exec(db, "DELETE FROM main.events WHERE contact_id=?", []string{cid})
+    sqlite_exec(db, "DELETE FROM main.outreach WHERE contact_id=?", []string{cid})
+    sqlite_exec(db, "DELETE FROM main.inbound_mail WHERE contact_id=?", []string{cid})
+    sqlite_exec(db, "DELETE FROM main.contacts WHERE id=?", []string{cid})
+    sqlite_exec(db, "COMMIT", []string{})
+    sqlite_close(db)
+    say("{\"ok\":true,\"contact\":\"" + cid + "\",\"to\":\"" + esc(to) + "\",\"events\":" + ev[0].d + "}")
+}
+
 // crm amend <event-id> <summary>  -- correct a logged event's summary (the old one is returned)
 func cmd_amend(db, a) {
     if len(a) < 4 { die(80, "usage: crm amend <event-id> <summary>  (event ids are in crm show <contact> .timeline[].id)") }
@@ -920,7 +956,7 @@ func cmd_workspace(a) {
 }
 
 func cmd_help() {
-    say("{\"ok\":true,\"name\":\"crm-cli\",\"version\":\"" + version_str() + "\",\"tagline\":\"the agent-first CRM — sink for the outreach machine\",\"db\":\"$CRM_DB, else --workspace/$CRM_WORKSPACE (~/.crmd/workspaces/<slug>.db), else ~/.crm-cli.db\",\"commands\":{\"workspace\":\"workspace list | workspace create <slug> (multiple isolated DBs — one per project/client; pass --workspace <slug> on any other command to use one)\",\"add\":\"add <name> [--company --email --phone --source --stage]\",\"log\":\"log <contact> <channel> <summary> [--ref --direction]\",\"amend\":\"amend <event-id> <summary> (correct a logged event; ids in show .timeline[].id; returns the previous text)\",\"stage\":\"stage <contact> <new|contacted|replied|meeting|deal|won|lost>\",\"next\":\"next <contact> <action> [--due YYYY-MM-DD|+N|+N days] (an unparseable --due is refused, never stored empty)\",\"show\":\"show <contact>\",\"inbound\":\"inbound <contact> [--limit N] (full archived Resend reply bodies for a contact)\",\"list\":\"list [--stage X] [--limit N] [--offset N] (paginated; response has total/returned/offset/limit so you know if there's more to page through)\",\"due\":\"due (next steps due today/overdue)\",\"pipeline\":\"pipeline (counts by stage)\",\"ingest\":\"ingest '<json>' | ingest - (bulk from grepapi leads; - reads JSON from stdin for large batches, argv has an OS length limit)\",\"queue\":\"queue <contact> <email|phone> [--subject --body] (stage one outreach)\",\"queue-bulk\":\"queue-bulk '<json [{contact,channel,subject,body}]>' | queue-bulk - (load a campaign; - reads JSON from stdin for large batches)\",\"campaign\":\"campaign [--channel email|phone] [--status queued|sent] (the staged campaign as JSON)\",\"followups\":\"followups [--days 3 --max-touches 3 --limit 200] [--queue --subject S --body B] (who is due a bump; --queue stages wave 2, {{name}}/{{company}} substituted)\",\"sent\":\"sent <outreach-id> (mark sent + log touch + advance stage)\",\"send\":\"send [--limit N] [--dry-run] (drip-send queued EMAIL outreach via SMTP; needs SMTP_* env; suppression + footer + stage advance; --dry-run previews with no creds/network/DB writes)\",\"call\":\"call [--limit N] [--dry-run] (drip-dispatch queued PHONE outreach as AI cold-calls via Bland; needs BLAND_API_KEY; outcomes return via serve POST /bland; --dry-run previews with no key/network/DB writes)\",\"suppress\":\"suppress <email|phone> [reason] (never contact again; alias unsub/dnc; undoable)\",\"undo\":\"undo [--n N] (revert the last N stage/next/sent/suppress/merge operations, LIFO; send/call are NOT undoable — an email/call already left)\",\"dedup\":\"dedup [--limit N] (read-only preview of likely-duplicate contacts by same_email/same_phone/same_name_company); dedup --auto [--limit N] (EXECUTES same_email/same_phone merges to convergence — the exact-identity rules only; same_name_company always stays review-only; undoable)\",\"merge\":\"merge <primary> <dupe> (combine dupe into primary — fields, events, outreach — then delete dupe; undoable)\",\"cleanup\":\"cleanup [--dry-run] [--days N] (purge old audit/events/inbound_mail/outreach; stage-aware — active pipeline is never purged; suppress+contacts always kept; per-table env CRM_AUDIT_DAYS/CRM_EVENT_DAYS/CRM_INBOUND_DAYS/CRM_OUTREACH_DAYS, global fallback CRM_RETENTION_DAYS=365)\",\"serve\":\"serve [port] (webhook sink: POST /resend email events + POST /bland call outcomes -> the CRM; bounces/complaints auto-suppress)\",\"version\":\"version (the installed release)\",\"update\":\"update (self-update to the latest release)\"}}")
+    say("{\"ok\":true,\"name\":\"crm-cli\",\"version\":\"" + version_str() + "\",\"tagline\":\"the agent-first CRM — sink for the outreach machine\",\"db\":\"$CRM_DB, else --workspace/$CRM_WORKSPACE (~/.crmd/workspaces/<slug>.db), else ~/.crm-cli.db\",\"commands\":{\"workspace\":\"workspace list | workspace create <slug> (multiple isolated DBs — one per project/client; pass --workspace <slug> on any other command to use one)\",\"add\":\"add <name> [--company --email --phone --source --stage]\",\"log\":\"log <contact> <channel> <summary> [--ref --direction]\",\"amend\":\"amend <event-id> <summary> (correct a logged event; ids in show .timeline[].id; returns the previous text)\",\"move\":\"move <contact> --to <workspace> (carry a contact + its events/outreach/inbound mail into another workspace, then remove it from this one)\",\"stage\":\"stage <contact> <new|contacted|replied|meeting|deal|won|lost>\",\"next\":\"next <contact> <action> [--due YYYY-MM-DD|+N|+N days] (an unparseable --due is refused, never stored empty)\",\"show\":\"show <contact>\",\"inbound\":\"inbound <contact> [--limit N] (full archived Resend reply bodies for a contact)\",\"list\":\"list [--stage X] [--limit N] [--offset N] (paginated; response has total/returned/offset/limit so you know if there's more to page through)\",\"due\":\"due (next steps due today/overdue)\",\"pipeline\":\"pipeline (counts by stage)\",\"ingest\":\"ingest '<json>' | ingest - (bulk from grepapi leads; - reads JSON from stdin for large batches, argv has an OS length limit)\",\"queue\":\"queue <contact> <email|phone> [--subject --body] (stage one outreach)\",\"queue-bulk\":\"queue-bulk '<json [{contact,channel,subject,body}]>' | queue-bulk - (load a campaign; - reads JSON from stdin for large batches)\",\"campaign\":\"campaign [--channel email|phone] [--status queued|sent] (the staged campaign as JSON)\",\"followups\":\"followups [--days 3 --max-touches 3 --limit 200] [--queue --subject S --body B] (who is due a bump; --queue stages wave 2, {{name}}/{{company}} substituted)\",\"sent\":\"sent <outreach-id> (mark sent + log touch + advance stage)\",\"send\":\"send [--limit N] [--dry-run] (drip-send queued EMAIL outreach via SMTP; needs SMTP_* env; suppression + footer + stage advance; --dry-run previews with no creds/network/DB writes)\",\"call\":\"call [--limit N] [--dry-run] (drip-dispatch queued PHONE outreach as AI cold-calls via Bland; needs BLAND_API_KEY; outcomes return via serve POST /bland; --dry-run previews with no key/network/DB writes)\",\"suppress\":\"suppress <email|phone> [reason] (never contact again; alias unsub/dnc; undoable)\",\"undo\":\"undo [--n N] (revert the last N stage/next/sent/suppress/merge operations, LIFO; send/call are NOT undoable — an email/call already left)\",\"dedup\":\"dedup [--limit N] (read-only preview of likely-duplicate contacts by same_email/same_phone/same_name_company); dedup --auto [--limit N] (EXECUTES same_email/same_phone merges to convergence — the exact-identity rules only; same_name_company always stays review-only; undoable)\",\"merge\":\"merge <primary> <dupe> (combine dupe into primary — fields, events, outreach — then delete dupe; undoable)\",\"cleanup\":\"cleanup [--dry-run] [--days N] (purge old audit/events/inbound_mail/outreach; stage-aware — active pipeline is never purged; suppress+contacts always kept; per-table env CRM_AUDIT_DAYS/CRM_EVENT_DAYS/CRM_INBOUND_DAYS/CRM_OUTREACH_DAYS, global fallback CRM_RETENTION_DAYS=365)\",\"serve\":\"serve [port] (webhook sink: POST /resend email events + POST /bland call outcomes -> the CRM; bounces/complaints auto-suppress)\",\"version\":\"version (the installed release)\",\"update\":\"update (self-update to the latest release)\"}}")
 }
 
 // crm queue <contact> <channel> [--subject X --body X]  -> stage one outreach message.
@@ -1807,6 +1843,7 @@ func main() {
     if cmd == "add" { cmd_add(db, a); return }
     if cmd == "log" { cmd_log(db, a); return }
     if cmd == "amend" { cmd_amend(db, a); return }
+    if cmd == "move" { cmd_move(db, a); return }
     if cmd == "stage" { cmd_stage(db, a); return }
     if cmd == "next" { cmd_next(db, a); return }
     if cmd == "show" { cmd_show(db, a); return }
