@@ -34,6 +34,19 @@ $CRM stage b@y.com meeting >/dev/null
 ok "stage set"                meeting "$($CRM show b@y.com | jq -r '.contact[0].stage')"
 r=$($CRM next b@y.com "call back" --due "+4 days")
 okre "next resolves +N days -> YYYY-MM-DD" '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' "$(jq -r .next_due <<<"$r")"
+r=$($CRM next b@y.com "call back" --due "+3")
+okre "next resolves bare +N as days" '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' "$(jq -r .next_due <<<"$r")"
+$CRM next b@y.com "call back" --due bogus >/dev/null 2>&1
+ok "next refuses an unparseable --due" 80 "$?"
+ok "  ...and keeps the old due"   "$(jq -r .next_due <<<"$r")" "$($CRM show b@y.com | jq -r '.contact[0].next_due')"
+
+# --- amend corrects a logged event ------------------------------------------
+E=$($CRM log b@y.com whatsapp "wrong text" | jq -r .event)
+r=$($CRM amend "$E" "right text")
+ok "amend returns previous"   "wrong text" "$(jq -r .previous <<<"$r")"
+ok "amend rewrites summary"   "right text" "$(q "SELECT summary FROM events WHERE id='$E'")"
+$CRM amend nope x >/dev/null 2>&1
+ok "amend unknown event -> 90" 90 "$?"
 
 # --- ingest (bulk sink) ----------------------------------------------------
 r=$($CRM ingest '[{"name":"Cy","email":"c@z.com"},{"name":"Di","email":"d@z.com","phone":"0622"}]')
