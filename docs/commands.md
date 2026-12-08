@@ -25,6 +25,12 @@ Correct a logged event's summary (typo, wrong fact). Event ids are in `crm show 
 crm amend 270145297098f5be "sent the questionnaire template, not answers"
 ```
 
+### `crm move <contact> --to <workspace>`
+Move a contact and everything attached to it (events, outreach, inbound mail) into another workspace, creating it if needed, then remove it from the current one. Combine with `--workspace <from>` to move out of a workspace. Not undoable: move it back.
+```sh
+crm move igor --to cofounder
+```
+
 ### `crm stage <contact> <new|contacted|replied|meeting|deal|won|lost>`
 Set the pipeline stage directly. Undoable (see [Safety rails](safety-rails.md)).
 
