@@ -19,11 +19,17 @@ Append a touch to the timeline. `channel` is free-form (`email`, `call`, `note`,
 crm log acme call "left a voicemail" --direction out
 ```
 
+### `crm amend <event-id> <summary>`
+Correct a logged event's summary (typo, wrong fact). Event ids are in `crm show <contact>` → `.timeline[].id`. The response carries `previous`, the text it replaced.
+```sh
+crm amend 270145297098f5be "sent the questionnaire template, not answers"
+```
+
 ### `crm stage <contact> <new|contacted|replied|meeting|deal|won|lost>`
 Set the pipeline stage directly. Undoable (see [Safety rails](safety-rails.md)).
 
 ### `crm next <contact> <action> [--due YYYY-MM-DD | --due "+4 days"]`
-Set what's due next. `--due "+N days"` resolves relative to today. Undoable.
+Set what's due next. `--due "+N days"` (or just `+N`) resolves relative to today. A `--due` that doesn't resolve to a date is refused (exit 80), never stored empty. Undoable.
 ```sh
 crm next acme "send proposal" --due "+3 days"
 ```

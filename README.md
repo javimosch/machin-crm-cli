@@ -71,6 +71,7 @@ and build without publishing. Bump `version_str()` in `src/core.src` in lockstep
 ```
 crm add <name> [--company --email --phone --source --stage]   # upsert (by email)
 crm log <contact> <channel> <summary> [--ref --direction in|out]   # append a touch
+crm amend <event-id> <summary>                                      # correct a logged touch
 crm stage <contact> <new|contacted|replied|meeting|deal|won|lost>
 crm next <contact> <action> [--due 2026-07-08 | --due "+4 days"]
 crm show <contact>            # contact + full timeline
